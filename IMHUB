@@ -1,0 +1,1364 @@
+-- IMHUB GUI - V1 (Integrado AutoFarm + PVP completo + FloatBtn movível)
+-- Atualizado: adicionado botão flutuante movível para abrir/fechar a GUI
+-- Nota: coloque este LocalScript onde você já roda a GUI (CoreGui / StarterGui / PlayerScripts)
+
+local CoreGui = game:GetService("CoreGui")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
+local TeleportService = game:GetService("TeleportService")
+local UIS = game:GetService("UserInputService")
+local workspace = workspace
+
+local lp = Players.LocalPlayer
+local ReplicatorNoYield = ReplicatedStorage:FindFirstChild("ReplicatorNoYield")
+local Camera = workspace.CurrentCamera
+
+-- ===== GUI BASE =====
+local gui = Instance.new("ScreenGui", CoreGui)
+gui.Name = "IMHUB_GUI"
+
+local frame = Instance.new("Frame", gui)
+frame.Size = UDim2.new(0, 440, 0, 320)
+frame.Position = UDim2.new(0.5, -220, 0.5, -160)
+frame.BackgroundColor3 = Color3.fromRGB(18, 18, 18)
+frame.Active = true
+frame.Draggable = true
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 14)
+
+local title = Instance.new("TextLabel", frame)
+title.Size = UDim2.new(1, 0, 0, 35)
+title.Text = "🌙 IMHUB"
+title.TextColor3 = Color3.fromRGB(255, 255, 255)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 18
+title.BackgroundTransparency = 1
+
+local sidebar = Instance.new("Frame", frame)
+sidebar.Size = UDim2.new(0, 120, 1, -35)
+sidebar.Position = UDim2.new(0, 0, 0, 35)
+sidebar.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+Instance.new("UICorner", sidebar).CornerRadius = UDim.new(0, 10)
+
+local content = Instance.new("Frame", frame)
+content.Size = UDim2.new(1, -120, 1, -35)
+content.Position = UDim2.new(0, 120, 0, 35)
+content.BackgroundColor3 = Color3.fromRGB(12, 12, 12)
+Instance.new("UICorner", content).CornerRadius = UDim.new(0, 10)
+
+-- Helpers
+local function uiCorner(p, r)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, r or 8)
+    c.Parent = p
+end
+
+local function uiStroke(p)
+    local s = Instance.new("UIStroke")
+    s.Thickness = 1
+    s.Color = Color3.fromRGB(100, 120, 160)
+    s.Parent = p
+end
+
+-- makeDraggable: robust, suporta mouse + touch, evita conflitos entre múltiplos inputs
+local function makeDraggable(frame, handle)
+    handle = handle or frame
+    local dragging = false
+    local startPos = nil
+    local startInputPos = nil
+    local inputId = nil
+
+    local function begin(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            inputId = input
+            startPos = frame.Position
+            startInputPos = input.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    if input == inputId then
+                        dragging = false
+                        inputId = nil
+                    end
+                end
+            end)
+        end
+    end
+
+    handle.InputBegan:Connect(begin)
+    frame.InputBegan:Connect(begin)
+
+    UIS.InputChanged:Connect(function(input)
+        if not dragging then return end
+        if input == inputId or input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            local delta = input.Position - startInputPos
+            if startPos then
+                frame.Position = UDim2.new(
+                    startPos.X.Scale,
+                    startPos.X.Offset + delta.X,
+                    startPos.Y.Scale,
+                    startPos.Y.Offset + delta.Y
+                )
+            end
+        end
+    end)
+end
+
+-- Small color palette used by FloatBtn (keeps style consistent)
+local C_PANEL = Color3.fromRGB(45, 50, 60)
+local C_TEXT  = Color3.fromRGB(235, 240, 255)
+local C_EDGE  = Color3.fromRGB(100, 120, 160)
+
+-- Float button (movível) - abre/fecha a GUI principal
+local FloatBtn = Instance.new("TextButton", gui)
+FloatBtn.Name = "OpenIMHUB"
+FloatBtn.Size = UDim2.new(0, 50, 0, 50)
+FloatBtn.Position = UDim2.new(0.9, 0, 0.2, 0)
+FloatBtn.AnchorPoint = Vector2.new(0.5, 0.5)
+FloatBtn.BackgroundColor3 = C_PANEL
+FloatBtn.Text = "🌙"
+FloatBtn.Font = Enum.Font.GothamBold
+FloatBtn.TextSize = 22
+FloatBtn.TextColor3 = C_TEXT
+FloatBtn.AutoButtonColor = true
+FloatBtn.BorderSizePixel = 0
+uiCorner(FloatBtn, 18)
+-- custom stroke with slightly larger thickness/color
+local floatStroke = Instance.new("UIStroke", FloatBtn)
+floatStroke.Thickness = 1.5
+floatStroke.Color = C_EDGE
+
+makeDraggable(FloatBtn) -- botão flutuante movível
+
+-- Toggle visibility of main frame with the float button
+frame.Visible = false
+FloatBtn.MouseButton1Click:Connect(function()
+    frame.Visible = not frame.Visible
+end)
+
+---------------------------------------------------------------------
+-- AutoFarm internals (encapsulado)
+---------------------------------------------------------------------
+local AutoFarm = {}
+AutoFarm.skills = {
+    Paw = {"PressureCannon","SonicStomp","SumoThrustBarrage","Torture","UrsusShock"},
+    DarkXQuake = {"AntiQuake","BlackHolePath","BlackTurret","NeoKurouzuCombo","AntiBody","QuadraSeaQuake"},
+    DoughV2 = {"GrilledLance","ElasticLasso","Oblivion","PowerDough","BlazingStorm","ScorchingBuzzcut"},
+    Flame = {"FireFist","FireGun","Pillar", "Beam", "Enkai"},
+    FlameV2 = {"ScorchingFist","TwistingClaw","BlazingMeteor","CrimsonBody","Supernova"},
+    Ice = {"Partisan","Geyser","Pheasant","IceAge","IceDragon"},
+    IceV2 = {"PiercingGlacier","BlizzardBlade","IceHail","AbsoluteZero","IceSkate"},
+    Dragon = {"DragonBreath","DragonClawTatsumaki","Screech","DracoMeteor","CrimsonBomb"},
+    DragonV2 = {"InfernoBreath","ThunderBagua","DragonTwister","BeastsBellow"},
+    Dough = {"GrilledDough","DoughMuddle","LotusDoughCombo","Chestnut","Anemone","Buzzcut"},
+    Nika = {"RocGun","NeoRedHawk","RocGatling","RedRoc"},
+    Impact = {"MeteorFist","IronHurricane","BlueHole","IronCascade","GalaxyImpact", "AstralBody"},
+    Tsrubber = {"JetPistol","JetGatling","RedHawk","GrizzlyMagnum"},
+    Leopard = {"AfterimageCombo","SpiralKick","ClawBarrage","Predator'sProwl"},
+    LeopardV2 = {"FingerPistolBarrage","SonicKick","InfinityDrive","UnrelentingAssault"},
+    Magma = {"Majoreruption","MeteorVolcano","Plume","EruptiveSurge","HellHound"},
+    MagmaV2 = {"HoundBlaze","MagmaRain","MagmaFloor","Meigo","CrimsonHowl"},
+    Light = {"LightKick","MirrorKick","BlindingCombo","JewelsOfLight"},
+    LightV2 = {"PiercingShine","PhotonStorm","X-Flash","HeavenlyDescent","SolarGrenade"},
+    Venom = {"ChloroFrenzy","VenomRoad","ToxicHydra","PoisonStorm","HydraCyclone"},
+    String = {"Fullbright","OverheatWhip","StringKnight","SixteenBullets","Skywalk"},
+    Smoke = {"WhiteBlow","WhiteOut","Typhoon","Firework"},
+    Bomb = {"GrenadeBlaster","Leap","KickBomb","HowitzerImpact"},
+    Snow = {"SnowAngel","WinterStorm","FrostDome","SnowballCatastrophe","SnowDrift"},
+    Chop = {"Cannon","Grab","Car","Festival"},
+    Magnet = {"Repel","MetalArms","Cyclone","PunkPrison","PunkCannon"},
+    Quake = {"Fist","Eruption","Slam","IslandShake","Seaquake"},
+}
+
+AutoFarm.positions = {
+    {map="DressRosa", name="DressRosa - Position 1", vec=Vector3.new(1254.98, 734.00, 1222.32)},
+    {map="DressRosa", name="DressRosa - Position 2", vec=Vector3.new(-236.63, 560.97, -1314.68)},
+    {map="Whole Cake", name="Whole Cake - Position 1", vec=Vector3.new(392.48, -1008.39, -3223.29)},
+    {map="Whole Cake", name="Whole Cake - Position 2", vec=Vector3.new(569.74, 1653.96, -1277.64)},
+}
+
+AutoFarm.selectedFruit = nil
+AutoFarm.isRunning = false
+AutoFarm.activeFarm = nil
+
+function AutoFarm.start()
+    AutoFarm.isRunning = true
+end
+function AutoFarm.stop()
+    AutoFarm.isRunning = false
+end
+function AutoFarm.toggle()
+    AutoFarm.isRunning = not AutoFarm.isRunning
+end
+
+-- Core auto-farm loop
+task.spawn(function()
+    while task.wait(0.15) do
+        if not AutoFarm.isRunning then continue end
+        if not AutoFarm.selectedFruit then continue end
+        if not ReplicatorNoYield then continue end
+
+        local char = lp.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if not hrp then continue end
+
+        hrp.CFrame = hrp.CFrame + Vector3.new(0, 0.15, 0)
+
+        local skillsFor = AutoFarm.skills[AutoFarm.selectedFruit]
+        if skillsFor and type(skillsFor) == "table" and #skillsFor > 0 then
+            for _, skill in ipairs(skillsFor) do
+                pcall(function()
+                    local args = {
+                        [1] = AutoFarm.selectedFruit,
+                        [2] = skill,
+                        [3] = {
+                            ["Ground"] = { ["Position"] = hrp and hrp.Position or Vector3.new(0,0,0) },
+                            ["MouseRay"] = {
+                                ["Normal"] = Vector3.new(0, 1, 0),
+                                ["Direction"] = Vector3.new(0, -1, 0),
+                                ["Origin"] = hrp and hrp.Position or Vector3.new(0,0,0),
+                                ["Instance"] = workspace:FindFirstChildOfClass("Part"),
+                                ["Distance"] = 15,
+                                ["Position"] = hrp and hrp.Position or Vector3.new(0,0,0),
+                                ["Material"] = Enum.Material.Plastic
+                            }
+                        }
+                    }
+                    ReplicatorNoYield:FireServer(unpack(args))
+                end)
+                task.wait(0.12)
+                if not AutoFarm.isRunning then break end
+            end
+        else
+            pcall(function()
+                local args = {
+                    [1] = AutoFarm.selectedFruit,
+                    [2] = "M1",
+                    [3] = {
+                        ["Ground"] = { Position = hrp.Position },
+                        ["MouseRay"] = {
+                            Normal = Vector3.new(0, 1, 0),
+                            Direction = Vector3.new(0, -1, 0),
+                            Origin = hrp.Position,
+                            Instance = workspace:FindFirstChildOfClass("Part"),
+                            Distance = 15,
+                            Position = hrp.Position,
+                            Material = Enum.Material.Plastic
+                        }
+                    }
+                }
+                ReplicatorNoYield:FireServer(unpack(args))
+            end)
+            task.wait(0.2)
+        end
+    end
+end)
+
+---------------------------------------------------------------------
+-- MAIN tab (monta UI + hooks)
+---------------------------------------------------------------------
+local function criarDropdown(parent, nome, itens, corBtn, corOn, maxVisible)
+    local dropdownBtn = Instance.new("TextButton", parent)
+    dropdownBtn.Size = UDim2.new(1,0,0,30)
+    dropdownBtn.BackgroundColor3 = corBtn
+    dropdownBtn.BorderSizePixel = 0
+    dropdownBtn.Text = "   "..nome.." ▼"
+    dropdownBtn.Font = Enum.Font.GothamBold
+    dropdownBtn.TextSize = 14
+    dropdownBtn.TextColor3 = Color3.fromRGB(230,235,240)
+    dropdownBtn.TextXAlignment = Enum.TextXAlignment.Left
+    uiCorner(dropdownBtn,6)
+    uiStroke(dropdownBtn)
+
+    local dropdownFrame = Instance.new("Frame", parent)
+    dropdownFrame.Size = UDim2.new(1,0,0,0)
+    dropdownFrame.BackgroundColor3 = Color3.fromRGB(28,30,34)
+    dropdownFrame.ClipsDescendants = true
+    dropdownFrame.Visible = false
+    uiCorner(dropdownFrame,6)
+    uiStroke(dropdownFrame)
+
+    local scroll = Instance.new("ScrollingFrame", dropdownFrame)
+    scroll.Size = UDim2.new(1,-8,1,-8)
+    scroll.Position = UDim2.new(0,4,0,4)
+    scroll.BackgroundTransparency = 1
+    scroll.ScrollBarThickness = 6
+
+    local layout = Instance.new("UIListLayout", scroll)
+    layout.Padding = UDim.new(0,6)
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+        scroll.CanvasSize = UDim2.new(0,0,0,layout.AbsoluteContentSize.Y+8)
+    end)
+
+    local open = false
+    dropdownBtn.MouseButton1Click:Connect(function()
+        open = not open
+        dropdownFrame.Visible = open
+        local alturaMax = (maxVisible or #itens) * 30 + 12
+        local h = math.min(#itens*30 + 8, alturaMax)
+        dropdownFrame:TweenSize(UDim2.new(1,0,0, open and h or 0),"Out","Quad",0.14,true)
+    end)
+
+    for _, item in ipairs(itens) do
+        local b = Instance.new("TextButton", scroll)
+        b.Name = tostring(item) -- set name to item for easier selection
+        b.Size = UDim2.new(1,-8,0,30)
+        b.BackgroundColor3 = corBtn
+        b.Text = "   "..item
+        b.Font = Enum.Font.GothamBold
+        b.TextSize = 13
+        b.TextColor3 = Color3.fromRGB(230,235,240)
+        b.TextXAlignment = Enum.TextXAlignment.Left
+        uiCorner(b,6)
+        uiStroke(b)
+
+        b.MouseButton1Click:Connect(function()
+            dropdownBtn.Text = "   "..item.." ▼"
+            for _, v in ipairs(scroll:GetChildren()) do
+                if v:IsA("TextButton") then v.BackgroundColor3 = corBtn end
+            end
+            b.BackgroundColor3 = corOn
+            dropdownFrame:TweenSize(UDim2.new(1,0,0,0),"Out","Quad",0.14,true)
+            task.delay(0.14,function() dropdownFrame.Visible=false end)
+            open = false
+        end)
+    end
+
+    return dropdownBtn, dropdownFrame
+end
+
+local function montarAutoFarmNaMain()
+    content:ClearAllChildren()
+
+    local C_BTN = Color3.fromRGB(33,35,39)
+    local C_ON = Color3.fromRGB(0,150,255)
+
+    local guiFruits = {"Paw","Flame","FlameV2","Ice","IceV2","Dough","DoughV2","Dragon","DragonV2","Quake","Nika","Leopard","LeopardV2", "Impact", "Light","LightV2","Magma","MagmaV2","Magnet","String","Venom","Bomb","Smoke","Snow","Chop","Tsrubber","DarkXQuake"}
+
+    local farmNames = {}
+    for _, p in ipairs(AutoFarm.positions) do table.insert(farmNames, p.name) end
+
+    local listFrame = Instance.new("Frame", content)
+    listFrame.Size = UDim2.new(1,-20,1,-44)
+    listFrame.Position = UDim2.new(0,10,0,6)
+    listFrame.BackgroundTransparency = 1
+    local layout = Instance.new("UIListLayout", listFrame)
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Padding = UDim.new(0,6)
+    layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+
+    local farmBtn, farmFrame = criarDropdown(listFrame,"Farm Positions", farmNames, C_BTN, C_ON, 6)
+    local fruitBtn, fruitFrame = criarDropdown(listFrame,"Ver Frutas", guiFruits, C_BTN, C_ON, 4)
+
+    -- Hook: frutas (usa child.Name)
+    do
+        local scroll = fruitFrame:FindFirstChildOfClass("ScrollingFrame")
+        if scroll then
+            for _, child in ipairs(scroll:GetChildren()) do
+                if child:IsA("TextButton") then
+                    child.MouseButton1Click:Connect(function()
+                        local itemText = child.Name
+                        AutoFarm.selectedFruit = itemText
+                        fruitBtn.Text = "   Fruta: "..tostring(AutoFarm.selectedFruit).." ▼"
+                    end)
+                end
+            end
+        end
+    end
+
+    -- Hook: farm positions (usa .Name)
+    do
+        local scroll = farmFrame:FindFirstChildOfClass("ScrollingFrame")
+        if scroll then
+            for _, child in ipairs(scroll:GetChildren()) do
+                if child:IsA("TextButton") then
+                    child.MouseButton1Click:Connect(function()
+                        local name = child.Name
+                        local posData = nil
+                        for _, p in ipairs(AutoFarm.positions) do
+                            if p.name == name then posData = p break end
+                        end
+                        if not posData then return end
+
+                        local char = lp.Character
+                        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                        local hum = char and char:FindFirstChildOfClass("Humanoid")
+                        if not hrp or not hum then return end
+
+                        if AutoFarm.activeFarm == posData.name then
+                            AutoFarm.activeFarm = nil
+                            child.BackgroundColor3 = C_BTN
+                            hum.PlatformStand = false
+                            hum.WalkSpeed = 16
+                            hum.JumpPower = 50
+                            farmBtn.Text = "   Farm Positions ▼"
+                        else
+                            AutoFarm.activeFarm = posData.name
+                            for _, b in ipairs(scroll:GetChildren()) do
+                                if b:IsA("TextButton") then b.BackgroundColor3 = C_BTN end
+                            end
+                            child.BackgroundColor3 = C_ON
+                            farmBtn.Text = "   Farm: "..posData.name
+
+                            hum.PlatformStand = true
+                            hum.WalkSpeed = 0
+                            hum.JumpPower = 0
+
+                            if hrp then hrp.CFrame = CFrame.new(posData.vec) end
+                            task.spawn(function()
+                                while AutoFarm.activeFarm == posData.name do
+                                    if hrp then hrp.CFrame = CFrame.new(posData.vec) end
+                                    task.wait(0.05)
+                                end
+                            end)
+                        end
+                    end)
+                end
+            end
+        end
+    end
+
+    -- AutoFarm toggle
+    local AutoFarmBtn = Instance.new("TextButton", listFrame)
+    AutoFarmBtn.Size = UDim2.new(1,0,0,30)
+    AutoFarmBtn.BackgroundColor3 = C_BTN
+    AutoFarmBtn.BorderSizePixel = 0
+    AutoFarmBtn.Text = "   Auto Farm"
+    AutoFarmBtn.Font = Enum.Font.GothamBold
+    AutoFarmBtn.TextSize = 14
+    AutoFarmBtn.TextColor3 = Color3.fromRGB(230,235,240)
+    AutoFarmBtn.TextXAlignment = Enum.TextXAlignment.Left
+    uiCorner(AutoFarmBtn,6)
+    uiStroke(AutoFarmBtn)
+
+    AutoFarmBtn.MouseButton1Click:Connect(function()
+        AutoFarm.toggle()
+        AutoFarmBtn.BackgroundColor3 = AutoFarm.isRunning and C_ON or C_BTN
+        AutoFarmBtn.Text = "   "..(AutoFarm.isRunning and "Auto Farm: ON" or "Auto Farm")
+    end)
+
+    -- Back safe zone
+    local BackSafeBtn = Instance.new("TextButton", listFrame)
+    BackSafeBtn.Size = UDim2.new(1,0,0,30)
+    BackSafeBtn.BackgroundColor3 = C_BTN
+    BackSafeBtn.Text = "   BACK SAFE ZONE"
+    BackSafeBtn.Font = Enum.Font.GothamBold
+    BackSafeBtn.TextSize = 14
+    BackSafeBtn.TextColor3 = Color3.fromRGB(230,235,240)
+    BackSafeBtn.TextXAlignment = Enum.TextXAlignment.Left
+    uiCorner(BackSafeBtn,6)
+    uiStroke(BackSafeBtn)
+
+    BackSafeBtn.MouseButton1Click:Connect(function()
+        BackSafeBtn.BackgroundColor3 = C_ON
+        task.delay(0.15,function() BackSafeBtn.BackgroundColor3 = C_BTN end)
+
+        local char = lp.Character or lp.CharacterAdded:Wait()
+        local hrp = char:WaitForChild("HumanoidRootPart")
+        local destino = Vector3.new(-416.71, 745.07, 380.88)
+
+        local info = TweenInfo.new(5, Enum.EasingStyle.Linear)
+        TweenService:Create(hrp, info, {CFrame = CFrame.new(destino)}):Play()
+    end)
+end
+
+-- ===== Sidebar =====
+local abas = {
+    {nome="MAIN", icone="🧩"},
+    {nome="PVP", icone="⚔️"},
+    {nome="SERVE", icone="🌐"},
+    {nome="CREDIT", icone="📜"}
+}
+
+local botaoAtivo = nil
+local function criarBotao(tab, ordem)
+    local btn = Instance.new("TextButton", sidebar)
+    btn.Size = UDim2.new(1,-20,0,36)
+    btn.Position = UDim2.new(0,10,0,10+(ordem-1)*42)
+    btn.Text = tab.icone.." "..tab.nome
+    btn.BackgroundColor3 = Color3.fromRGB(45,45,45)
+    btn.TextColor3 = Color3.fromRGB(200,200,200)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 16
+    uiCorner(btn,6)
+
+    btn.MouseButton1Click:Connect(function()
+        if botaoAtivo then
+            botaoAtivo.BackgroundColor3 = Color3.fromRGB(45,45,45)
+            botaoAtivo.TextColor3 = Color3.fromRGB(200,200,200)
+        end
+        botaoAtivo = btn
+        btn.BackgroundColor3 = Color3.fromRGB(70,130,180)
+        btn.TextColor3 = Color3.fromRGB(255,255,255)
+
+        content:ClearAllChildren()
+
+        if tab.nome == "MAIN" then
+            montarAutoFarmNaMain()
+            return
+        end
+
+        if tab.nome == "SERVE" then
+            local C_BTN = Color3.fromRGB(33,35,39)
+            local C_ON = Color3.fromRGB(0,150,255)
+
+            local listFrame = Instance.new("Frame", content)
+            listFrame.Size = UDim2.new(1,-20,1,-20)
+            listFrame.Position = UDim2.new(0,10,0,10)
+            listFrame.BackgroundTransparency = 1
+
+            local layout = Instance.new("UIListLayout", listFrame)
+            layout.SortOrder = Enum.SortOrder.LayoutOrder
+            layout.Padding = UDim.new(0,6)
+            layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+
+
+-- =================== ANTI-LAG FRUIT BATTLEGROUNDS (SEGURO) ===================
+
+local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+
+local antiLag = false
+
+local AntiLagBtn = Instance.new("TextButton", listFrame)
+AntiLagBtn.Size = UDim2.new(1,0,0,30)
+AntiLagBtn.BackgroundColor3 = C_BTN
+AntiLagBtn.Text = "   ANTI-LAG FB OFF"
+AntiLagBtn.Font = Enum.Font.GothamBold
+AntiLagBtn.TextSize = 14
+AntiLagBtn.TextColor3 = Color3.fromRGB(230,235,240)
+AntiLagBtn.TextXAlignment = Enum.TextXAlignment.Left
+uiCorner(AntiLagBtn,6)
+uiStroke(AntiLagBtn)
+
+-- 🔥 Whitelist para NÃO remover nada do mapa
+local whitelist = {
+    ["Map"] = true,
+    ["Terrain"] = true,
+    ["Trees"] = true,
+    ["Buildings"] = true,
+}
+
+-- Função que desativa efeitos das frutas
+local function disableFruitEffects()
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        
+        local p = obj.Parent
+        if p and whitelist[p.Name] then
+            continue
+        end
+
+        if obj:IsA("ParticleEmitter") then
+            obj.Enabled = false
+        elseif obj:IsA("Beam") then
+            obj.Enabled = false
+        elseif obj:IsA("Trail") then
+            obj.Enabled = false
+        elseif obj:IsA("Explosion") then
+            obj.BlastPressure = 0
+            obj.BlastRadius = 0
+        end
+    end
+
+    -- Iluminação leve
+    Lighting.GlobalShadows = false
+    Lighting.Brightness = 1.2
+    Lighting.EnvironmentDiffuseScale = 0.3
+    Lighting.EnvironmentSpecularScale = 0.3
+end
+
+-- Voltar ao normal sem destruir nada
+local function enableEffects()
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        if obj:IsA("ParticleEmitter") then
+            obj.Enabled = true
+        elseif obj:IsA("Beam") then
+            obj.Enabled = true
+        elseif obj:IsA("Trail") then
+            obj.Enabled = true
+        end
+    end
+
+    Lighting.GlobalShadows = true
+    Lighting.Brightness = 2
+    Lighting.EnvironmentDiffuseScale = 1
+    Lighting.EnvironmentSpecularScale = 1
+end
+
+AntiLagBtn.MouseButton1Click:Connect(function()
+    antiLag = not antiLag
+    AntiLagBtn.Text = antiLag and "   ANTI-LAG FB ON" or "   ANTI-LAG FB OFF"
+    AntiLagBtn.BackgroundColor3 = antiLag and C_ON or C_BTN
+
+    if antiLag then
+        disableFruitEffects()
+    else
+        enableEffects()
+    end
+end)
+
+-- =================== MODO BATATA SEGURO ===================
+
+local batataOn = false
+
+local BatataBtn = Instance.new("TextButton", listFrame)
+BatataBtn.Size = UDim2.new(1,0,0,30)
+BatataBtn.BackgroundColor3 = C_BTN
+BatataBtn.Text = "   MODO BATATA OFF"
+BatataBtn.Font = Enum.Font.GothamBold
+BatataBtn.TextSize = 14
+BatataBtn.TextColor3 = Color3.fromRGB(230,235,240)
+BatataBtn.TextXAlignment = Enum.TextXAlignment.Left
+uiCorner(BatataBtn,6)
+uiStroke(BatataBtn)
+
+local function activateBatata()
+
+    -- Iluminação simples e leve
+    Lighting.GlobalShadows = false
+    Lighting.Brightness = 1
+    Lighting.Ambient = Color3.fromRGB(255,255,255)
+    Lighting.EnvironmentDiffuseScale = 0
+    Lighting.EnvironmentSpecularScale = 0
+
+    -- Desativa efeitos do Lighting
+    for _, effect in ipairs(Lighting:GetChildren()) do
+        if effect:IsA("BlurEffect")
+        or effect:IsA("SunRaysEffect")
+        or effect:IsA("BloomEffect")
+        or effect:IsA("DepthOfFieldEffect")
+        or effect:IsA("ColorCorrectionEffect")
+        or effect:IsA("Atmosphere") then
+            effect.Enabled = false
+        end
+    end
+
+    -- Desativa só efeitos pesados, não mexe no mapa!
+    for _, obj in ipairs(workspace:GetDescendants()) do
+
+        if obj:IsA("ParticleEmitter")
+        or obj:IsA("Trail")
+        or obj:IsA("Beam")
+        or obj:IsA("Explosion")
+        or obj:IsA("Fire")
+        or obj:IsA("Smoke")
+        or obj:IsA("Sparkles") then
+            if obj.Enabled ~= nil then
+                obj.Enabled = false
+            end
+        end
+
+        -- Todas partes ficam SmoothPlastic (fica MUITO leve)
+        if obj:IsA("BasePart") then
+            obj.Material = Enum.Material.SmoothPlastic
+        end
+    end
+
+    -- Terreno mais leve
+    workspace.Terrain.WaterWaveSize = 0
+    workspace.Terrain.WaterWaveSpeed = 0
+    workspace.Terrain.WaterTransparency = 1
+    workspace.Terrain.WaterReflectance = 0
+    workspace.Terrain.Decoration = false
+end
+
+local function deactivateBatata()
+    -- Volta iluminação normal
+    Lighting.GlobalShadows = true
+    Lighting.Brightness = 2
+    Lighting.Ambient = Color3.fromRGB(128,128,128)
+    Lighting.EnvironmentDiffuseScale = 1
+    Lighting.EnvironmentSpecularScale = 1
+
+    -- Reativa efeitos do Lighting
+    for _, effect in ipairs(Lighting:GetChildren()) do
+        if effect.Enabled ~= nil then
+            effect.Enabled = true
+        end
+    end
+end
+
+BatataBtn.MouseButton1Click:Connect(function()
+    batataOn = not batataOn
+    BatataBtn.Text = batataOn and "   MODO BATATA ON" or "   MODO BATATA OFF"
+    BatataBtn.BackgroundColor3 = batataOn and C_ON or C_BTN
+
+    if batataOn then
+        activateBatata()
+    else
+        deactivateBatata()
+    end
+end)
+
+-- =================== ANTI-RENDERING LEVE ===================
+
+local renderAtivo = false
+
+local RenderBtn = Instance.new("TextButton", listFrame)
+RenderBtn.Size = UDim2.new(1,0,0,30)
+RenderBtn.BackgroundColor3 = C_BTN
+RenderBtn.Text = "   ANTI-RENDERING OFF"
+RenderBtn.Font = Enum.Font.GothamBold
+RenderBtn.TextSize = 14
+RenderBtn.TextColor3 = Color3.fromRGB(230,235,240)
+RenderBtn.TextXAlignment = Enum.TextXAlignment.Left
+uiCorner(RenderBtn,6)
+uiStroke(RenderBtn)
+
+RenderBtn.MouseButton1Click:Connect(function()
+    renderAtivo = not renderAtivo
+    RenderBtn.Text = renderAtivo and "   ANTI-RENDERING ON" or "   ANTI-RENDERING OFF"
+    RenderBtn.BackgroundColor3 = renderAtivo and C_ON or C_BTN
+
+    if renderAtivo then
+        -- Apenas reduz iluminação e sombras, SEM destruir mapa
+        Lighting.GlobalShadows = false
+        Lighting.Brightness = 1
+        Lighting.Ambient = Color3.fromRGB(255,255,255)
+    else
+        Lighting.GlobalShadows = true
+        Lighting.Brightness = 2
+        Lighting.Ambient = Color3.fromRGB(128,128,128)
+    end
+end)
+
+-- ===== MODO NOITE / MÉDIO / NORMAL =====
+local iluminacaoModo = 0 -- 0 = normal | 1 = médio claro | 2 = noite
+
+local LuzBtn = Instance.new("TextButton", listFrame)
+LuzBtn.Size = UDim2.new(1,0,0,30)
+LuzBtn.BackgroundColor3 = C_BTN
+LuzBtn.Text = "   MODO DE ILUMINAÇÃO: NORMAL"
+LuzBtn.Font = Enum.Font.GothamBold
+LuzBtn.TextSize = 14
+LuzBtn.TextColor3 = Color3.fromRGB(230,235,240)
+LuzBtn.TextXAlignment = Enum.TextXAlignment.Left
+uiCorner(LuzBtn,6)
+uiStroke(LuzBtn)
+
+LuzBtn.MouseButton1Click:Connect(function()
+    iluminacaoModo = iluminacaoModo + 1
+    if iluminacaoModo > 2 then iluminacaoModo = 0 end
+
+    if iluminacaoModo == 0 then
+        -- 🌤 NORMAL
+        LuzBtn.Text = "   MODO DE ILUMINAÇÃO: NORMAL"
+        LuzBtn.BackgroundColor3 = C_BTN
+
+        local l = game.Lighting
+        l.Brightness = 2
+        l.Ambient = Color3.fromRGB(138,138,138)
+        l.OutdoorAmbient = Color3.fromRGB(138,138,138)
+        l.ColorShift_Bottom = Color3.fromRGB(0,0,0)
+        l.ColorShift_Top = Color3.fromRGB(0,0,0)
+
+    elseif iluminacaoModo == 1 then
+        -- 🌙 MÉDIO CLARO (Diminui brilho, deixa o ambiente agradável)
+        LuzBtn.Text = "   MODO DE ILUMINAÇÃO: MÉDIO"
+        LuzBtn.BackgroundColor3 = C_ON
+
+        local l = game.Lighting
+        l.Brightness = 1
+        l.Ambient = Color3.fromRGB(80,80,80)
+        l.OutdoorAmbient = Color3.fromRGB(80,80,80)
+        l.ColorShift_Bottom = Color3.fromRGB(20,20,20)
+        l.ColorShift_Top = Color3.fromRGB(20,20,20)
+
+    elseif iluminacaoModo == 2 then
+        -- 🌑 MODO NOITE REAL (bem escuro mas sem travar)
+        LuzBtn.Text = "   MODO DE ILUMINAÇÃO: NOITE"
+        LuzBtn.BackgroundColor3 = C_ON
+
+        local l = game.Lighting
+        l.Brightness = 0.4
+        l.Ambient = Color3.fromRGB(20,20,20)
+        l.OutdoorAmbient = Color3.fromRGB(20,20,20)
+        l.ColorShift_Bottom = Color3.fromRGB(0,0,15)
+        l.ColorShift_Top = Color3.fromRGB(0,0,15)
+    end
+end)
+
+-- =================== ULTRA ANTI GRÁFICOS DAS FRUTAS ===================
+
+local ultraOn = false
+
+local UltraBtn = Instance.new("TextButton", listFrame)
+UltraBtn.Size = UDim2.new(1,0,0,30)
+UltraBtn.BackgroundColor3 = C_BTN
+UltraBtn.Text = "   ULTRA ANTI-FRUTAS OFF"
+UltraBtn.Font = Enum.Font.GothamBold
+UltraBtn.TextSize = 14
+UltraBtn.TextColor3 = Color3.fromRGB(230,235,240)
+UltraBtn.TextXAlignment = Enum.TextXAlignment.Left
+uiCorner(UltraBtn,6)
+uiStroke(UltraBtn)
+
+-- Whitelist pra não remover objetos do mapa
+local safeMap = {
+    ["Map"] = true,
+    ["Terrain"] = true,
+    ["Trees"] = true,
+    ["Buildings"] = true,
+    ["Islands"] = true,
+}
+
+local function disableFruitGraphics()
+    for _, obj in ipairs(workspace:GetDescendants()) do
+
+        -- NÃO mexer no mapa
+        local parent = obj.Parent
+        if parent and safeMap[parent.Name] then
+            continue
+        end
+
+        -- 💥 EFEITOS DAS FRUTAS (REMOVIDOS)
+        if obj:IsA("ParticleEmitter")
+        or obj:IsA("Beam")
+        or obj:IsA("Trail")
+        or obj:IsA("Explosion")
+        or obj:IsA("Sparkles")
+        or obj:IsA("Fire")
+        or obj:IsA("Smoke") then
+            if obj.Enabled ~= nil then obj.Enabled = false end
+        end
+
+        -- 💡 Luz dos poderes (apagada)
+        if obj:IsA("PointLight")
+        or obj:IsA("SpotLight")
+        or obj:IsA("SurfaceLight") then
+            obj.Enabled = false
+        end
+    end
+end
+
+local function enableFruitGraphics()
+    for _, obj in ipairs(workspace:GetDescendants()) do
+
+        -- Volta efeitos normais
+        if obj:IsA("ParticleEmitter")
+        or obj:IsA("Beam")
+        or obj:IsA("Trail")
+        or obj:IsA("Sparkles")
+        or obj:IsA("Fire")
+        or obj:IsA("Smoke") then
+            if obj.Enabled ~= nil then obj.Enabled = true end
+        end
+
+        if obj:IsA("PointLight")
+        or obj:IsA("SpotLight")
+        or obj:IsA("SurfaceLight") then
+            obj.Enabled = true
+        end
+    end
+end
+
+UltraBtn.MouseButton1Click:Connect(function()
+    ultraOn = not ultraOn
+    UltraBtn.Text = ultraOn and "   ULTRA ANTI-FRUTAS ON" or "   ULTRA ANTI-FRUTAS OFF"
+    UltraBtn.BackgroundColor3 = ultraOn and C_ON or C_BTN
+
+    if ultraOn then
+        disableFruitGraphics()
+    else
+        enableFruitGraphics()
+    end
+end)
+
+            -- Rejoin
+            local RejoinBtn = Instance.new("TextButton", listFrame)
+            RejoinBtn.Size = UDim2.new(1,0,0,30)
+            RejoinBtn.BackgroundColor3 = C_BTN
+            RejoinBtn.Text = "   REJOIN"
+            RejoinBtn.Font = Enum.Font.GothamBold
+            RejoinBtn.TextSize = 14
+            RejoinBtn.TextColor3 = Color3.fromRGB(230,235,240)
+            RejoinBtn.TextXAlignment = Enum.TextXAlignment.Left
+            uiCorner(RejoinBtn,6)
+            uiStroke(RejoinBtn)
+
+            RejoinBtn.MouseButton1Click:Connect(function()
+                RejoinBtn.BackgroundColor3 = C_ON
+                task.delay(0.15,function() RejoinBtn.BackgroundColor3 = C_BTN end)
+
+                TeleportService:Teleport(game.PlaceId, lp)
+            end)
+
+            -- Auto Small Server
+            local SmallServerBtn = Instance.new("TextButton", listFrame)
+            SmallServerBtn.Size = UDim2.new(1,0,0,30)
+            SmallServerBtn.BackgroundColor3 = C_BTN
+            SmallServerBtn.Text = "   AUTO SMALL SERVER"
+            SmallServerBtn.Font = Enum.Font.GothamBold
+            SmallServerBtn.TextSize = 14
+            SmallServerBtn.TextColor3 = Color3.fromRGB(230,235,240)
+            SmallServerBtn.TextXAlignment = Enum.TextXAlignment.Left
+            uiCorner(SmallServerBtn,6)
+            uiStroke(SmallServerBtn)
+
+            SmallServerBtn.MouseButton1Click:Connect(function()
+                SmallServerBtn.BackgroundColor3 = C_ON
+                task.delay(0.15,function() SmallServerBtn.BackgroundColor3 = C_BTN end)
+
+                local PlaceId = game.PlaceId
+                local MinPlayers = 3
+                local MaxPlayers = 4
+
+                local function FindServer()
+                    local cursor = ""
+                    while true do
+                        local url = "https://games.roblox.com/v1/games/"..PlaceId.."/servers/Public?sortOrder=Asc&limit=100"..cursor
+                        local req = game:HttpGet(url)
+                        local data = HttpService:JSONDecode(req)
+
+                        for _, server in ipairs(data.data) do
+                            local count = server.playing
+                            if count >= MinPlayers and count <= MaxPlayers then
+                                TeleportService:TeleportToPlaceInstance(PlaceId, server.id)
+                                return
+                            end
+                        end
+
+                        if data.nextPageCursor then
+                            cursor = "&cursor="..data.nextPageCursor
+                        else
+                            break
+                        end
+                    end
+                end
+
+                FindServer()
+            end)
+
+            return
+        end
+
+        if tab.nome == "PVP" then
+            local listFrame = Instance.new("Frame", content)
+local C_BTN = Color3.fromRGB(33,35,39)
+local C_ON = Color3.fromRGB(0,150,255)
+local C_ESP = Color3.fromRGB(0,255,255)
+
+-- Função importante que estava FALTANDO!
+local function uiCorner(obj, radius)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, radius)
+    c.Parent = obj
+end
+
+            local listFrame = Instance.new("Frame", content)
+            listFrame.Size = UDim2.new(1,-20,1,-20)
+            listFrame.Position = UDim2.new(0,10,0,10)
+            listFrame.BackgroundTransparency = 1
+
+            local layout = Instance.new("UIListLayout", listFrame)
+            layout.SortOrder = Enum.SortOrder.LayoutOrder
+            layout.Padding = UDim.new(0,6)
+            layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+
+            --===== SPEED UNIVERSAL =====--
+local Players = game:GetService("Players")
+local lp = Players.LocalPlayer
+
+local speedAtivo = false
+local defaultSpeed = 50
+
+-- ⚠ IMPORTANTE: listFrame, C_BTN e C_ON precisam existir antes disso!
+-- Se não existirem, o script não executa.
+
+local SpeedToggle = Instance.new("TextButton")
+SpeedToggle.Parent = listFrame
+SpeedToggle.Size = UDim2.new(1,0,0,30)
+SpeedToggle.BackgroundColor3 = C_BTN
+SpeedToggle.Text = "SPEED"
+SpeedToggle.Font = Enum.Font.GothamBold
+SpeedToggle.TextSize = 14
+SpeedToggle.TextColor3 = Color3.fromRGB(230,235,240)
+SpeedToggle.TextXAlignment = Enum.TextXAlignment.Left
+
+local function uiCornerFix(obj, radius)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, radius)
+    c.Parent = obj
+end
+
+uiCornerFix(SpeedToggle, 6)
+
+-- LOOP SEGURO
+task.spawn(function()
+    while true do
+        task.wait(0.2)
+        if speedAtivo then
+            local char = lp.Character
+            local hum = char and char:FindFirstChild("Humanoid")
+            if hum and hum.WalkSpeed ~= defaultSpeed then
+                hum.WalkSpeed = defaultSpeed
+            end
+        end
+    end
+end)
+
+SpeedToggle.MouseButton1Click:Connect(function()
+    speedAtivo = not speedAtivo
+    SpeedToggle.Text = "SPEED" .. (speedAtivo and " ON" or "")
+    SpeedToggle.BackgroundColor3 = speedAtivo and C_ON or C_BTN
+
+    local hum = lp.Character and lp.Character:FindFirstChild("Humanoid")
+    if hum then
+        hum.WalkSpeed = speedAtivo and defaultSpeed or 16
+    end
+end)
+
+local SpeedValue = Instance.new("TextBox")
+SpeedValue.Parent = listFrame
+SpeedValue.Size = UDim2.new(1,0,0,30)
+SpeedValue.BackgroundColor3 = C_BTN
+SpeedValue.Text = tostring(defaultSpeed)
+SpeedValue.Font = Enum.Font.GothamBold
+SpeedValue.TextSize = 14
+SpeedValue.TextColor3 = Color3.fromRGB(230,235,240)
+SpeedValue.TextXAlignment = Enum.TextXAlignment.Left
+uiCornerFix(SpeedValue, 6)
+
+SpeedValue.FocusLost:Connect(function()
+    local n = tonumber(SpeedValue.Text)
+    if n then
+        defaultSpeed = n
+    else
+        SpeedValue.Text = tostring(defaultSpeed)
+    end
+end)
+
+            -- ===== JUMP =====
+            local jumpAtivo = false
+            local defaultJump = 150
+            local JumpHackBtn, jumpBtnGui = nil, nil
+            local jumpHeld = false
+
+            local JumpToggle = Instance.new("TextButton", listFrame)
+            JumpToggle.Size = UDim2.new(1,0,0,30)
+            JumpToggle.BackgroundColor3 = C_BTN
+            JumpToggle.Text = "JUMP"
+            JumpToggle.Font = Enum.Font.GothamBold
+            JumpToggle.TextSize = 14
+            JumpToggle.TextColor3 = Color3.fromRGB(230,235,240)
+            JumpToggle.TextXAlignment = Enum.TextXAlignment.Left
+            uiCorner(JumpToggle,6)
+            uiStroke(JumpToggle)
+
+            JumpToggle.MouseButton1Click:Connect(function()
+                jumpAtivo = not jumpAtivo
+                JumpToggle.Text = "JUMP" .. (jumpAtivo and " ON" or "")
+                JumpToggle.BackgroundColor3 = jumpAtivo and C_ON or C_BTN
+
+                if jumpAtivo and not JumpHackBtn then
+                    jumpBtnGui = Instance.new("ScreenGui", CoreGui)
+                    JumpHackBtn = Instance.new("TextButton", jumpBtnGui)
+                    JumpHackBtn.Size = UDim2.new(0,160,0,38)
+                    JumpHackBtn.Position = UDim2.new(0.61,0,0.08,0)
+                    JumpHackBtn.BackgroundColor3 = Color3.fromRGB(20,20,20)
+                    JumpHackBtn.BackgroundTransparency = 0.25
+                    JumpHackBtn.TextColor3 = Color3.fromRGB(50,150,255)
+                    JumpHackBtn.Font = Enum.Font.GothamBold
+                    JumpHackBtn.TextSize = 22
+                    JumpHackBtn.Text = "JUMP HACK"
+                    JumpHackBtn.Active = true
+                    JumpHackBtn.Draggable = true
+                    uiCorner(JumpHackBtn,8)
+                    local jumpStroke = Instance.new("UIStroke", JumpHackBtn)
+                    jumpStroke.Color = Color3.fromRGB(0,60,255)
+                    jumpStroke.Thickness = 2
+                    jumpStroke.Transparency = 0.2
+                    jumpBtnGui.Enabled = true
+
+                    JumpHackBtn.MouseButton1Down:Connect(function()
+                        jumpHeld = true
+                        JumpHackBtn.Text = "JUMP HACK ON"
+                        task.spawn(function()
+                            while jumpHeld and lp.Character and lp.Character:FindFirstChild("HumanoidRootPart") do
+                                lp.Character.HumanoidRootPart.Velocity = Vector3.new(0, defaultJump, 0)
+                                task.wait(0.05)
+                            end
+                        end)
+                    end)
+
+                    JumpHackBtn.MouseButton1Up:Connect(function()
+                        jumpHeld = false
+                        JumpHackBtn.Text = "JUMP HACK"
+                    end)
+
+                    JumpHackBtn.MouseButton1Click:Connect(function()
+                        if not jumpHeld and lp.Character and lp.Character:FindFirstChild("HumanoidRootPart") then
+                            lp.Character.HumanoidRootPart.Velocity = Vector3.new(0, defaultJump/2, 0)
+                        end
+                    end)
+                elseif not jumpAtivo and JumpHackBtn then
+                    if jumpBtnGui then jumpBtnGui:Destroy() end
+                    JumpHackBtn, jumpBtnGui = nil, nil
+                end
+            end)
+
+            local JumpValue = Instance.new("TextBox", listFrame)
+            JumpValue.Size = UDim2.new(1,0,0,30)
+            JumpValue.BackgroundColor3 = C_BTN
+            JumpValue.Text = tostring(defaultJump)
+            JumpValue.Font = Enum.Font.GothamBold
+            JumpValue.TextSize = 14
+            JumpValue.TextColor3 = Color3.fromRGB(230,235,240)
+            JumpValue.TextXAlignment = Enum.TextXAlignment.Left
+            uiCorner(JumpValue,6)
+            uiStroke(JumpValue)
+
+            JumpValue.FocusLost:Connect(function(enterPressed)
+                local val = tonumber(JumpValue.Text)
+                if val then
+                    defaultJump = val
+                else
+                    JumpValue.Text = tostring(defaultJump)
+                end
+            end)
+
+            -- ===== AIMLOCK =====
+            local AimToggle = Instance.new("TextButton", listFrame)
+            AimToggle.Size = UDim2.new(1,0,0,30)
+            AimToggle.BackgroundColor3 = C_BTN
+            AimToggle.Text = "AIMLOCK OFF"
+            AimToggle.Font = Enum.Font.GothamBold
+            AimToggle.TextSize = 14
+            AimToggle.TextColor3 = Color3.fromRGB(230,235,240)
+            AimToggle.TextXAlignment = Enum.TextXAlignment.Left
+            uiCorner(AimToggle,6)
+            uiStroke(AimToggle)
+
+            local aimAtivo = false
+            local camLockBtnGui, camLockBtn
+            local camLockTarget = nil
+
+            AimToggle.MouseButton1Click:Connect(function()
+                aimAtivo = not aimAtivo
+                AimToggle.Text = aimAtivo and "AIMLOCK ON" or "AIMLOCK"
+    AimToggle.BackgroundColor3 = aimAtivo and C_ON or C_BTN
+                if aimAtivo and not camLockBtnGui then
+                    camLockBtnGui = Instance.new("ScreenGui", CoreGui)
+                    camLockBtn = Instance.new("TextButton", camLockBtnGui)
+                    camLockBtn.Size = UDim2.new(0,160,0,38)
+                    camLockBtn.Position = UDim2.new(0.32,0,0.08,0)
+                    camLockBtn.BackgroundColor3 = Color3.fromRGB(20,20,20)
+                    camLockBtn.BackgroundTransparency = 0.25
+                    camLockBtn.TextColor3 = Color3.fromRGB(170,0,255)
+                    camLockBtn.Font = Enum.Font.GothamBold
+                    camLockBtn.TextSize = 22
+                    camLockBtn.Text = "Camera Lock (OFF)"
+                    camLockBtn.Active = true
+                    camLockBtn.Draggable = true
+                    uiCorner(camLockBtn,8)
+                    local stroke = Instance.new("UIStroke", camLockBtn)
+                    stroke.Color = Color3.fromRGB(70,10,120)
+                    stroke.Thickness = 2
+                    stroke.Transparency = 0.2
+                    camLockBtn.MouseButton1Click:Connect(function()
+                        if camLockTarget then
+                            camLockTarget = nil
+                            camLockBtn.Text = "Camera Lock (OFF)"
+                        else
+                            local closest, smallest = nil, math.huge
+                            local viewport = Camera.ViewportSize
+                            local screenCenter = Vector2.new(viewport.X/2, viewport.Y/2)
+                            for _,plr in ipairs(Players:GetPlayers()) do
+                                if plr ~= lp and plr.Character and plr.Character:FindFirstChild("Head") then
+                                    local pos, onScreen = Camera:WorldToViewportPoint(plr.Character.Head.Position)
+                                    if onScreen then
+                                        local dist = (screenCenter - Vector2.new(pos.X,pos.Y)).Magnitude
+                                        if dist < smallest then
+                                            smallest = dist
+                                            closest = plr
+                                        end
+                                    end
+                                end
+                            end
+                            camLockTarget = closest
+                            if camLockTarget then
+                                camLockBtn.Text = "Camera Lock (ON)"
+                            end
+                        end
+                    end)
+                    camLockBtnGui.Enabled = true
+
+                    task.spawn(function()
+                        while aimAtivo do
+                            task.wait()
+                            if camLockTarget and lp.Character and lp.Character:FindFirstChild("HumanoidRootPart") then
+                                Camera.CFrame = CFrame.new(Camera.CFrame.Position, camLockTarget.Character.HumanoidRootPart.Position)
+                            end
+                        end
+                    end)
+                elseif not aimAtivo and camLockBtnGui then
+                    camLockBtnGui:Destroy()
+                    camLockBtnGui, camLockBtn, camLockTarget = nil, nil, nil
+                end
+            end)
+
+-- ===== ESP =====
+
+local ESPBtn = Instance.new("TextButton", listFrame)
+ESPBtn.Size = UDim2.new(1,0,0,30)
+ESPBtn.BackgroundColor3 = C_BTN
+ESPBtn.Text = "ESP OFF"
+ESPBtn.Font = Enum.Font.GothamBold
+ESPBtn.TextSize = 14
+ESPBtn.TextColor3 = Color3.fromRGB(230,235,240)
+ESPBtn.TextXAlignment = Enum.TextXAlignment.Left
+uiCorner(ESPBtn,6)
+uiStroke(ESPBtn)
+
+local espAtivo = false
+local espHighlights = {}
+local espBillboards = {}
+
+-- REMOVE TUDO
+local function removeESP(plr)
+    if espHighlights[plr] then
+        espHighlights[plr]:Destroy()
+        espHighlights[plr] = nil
+    end
+    if espBillboards[plr] then
+        espBillboards[plr]:Destroy()
+        espBillboards[plr] = nil
+    end
+end
+
+-- CRIA ESP EM UM PLAYER
+local function criarESP(plr)
+    if not espAtivo then return end
+    if plr == lp then return end
+    if not plr.Character then return end
+
+    removeESP(plr) -- remove antigo para evitar bug
+
+    -- HIGHLIGHT
+    local hl = Instance.new("Highlight")
+    hl.FillTransparency = 0.3
+    hl.OutlineTransparency = 0
+    hl.FillColor = C_ESP
+    hl.OutlineColor = C_ESP
+    hl.Parent = plr.Character
+    espHighlights[plr] = hl
+
+    -- BILLBOARD
+    local Billboard = Instance.new("BillboardGui")
+    Billboard.Size = UDim2.new(0,180,0,50)
+    Billboard.StudsOffset = Vector3.new(0,4,0)
+    Billboard.AlwaysOnTop = true
+    Billboard.Parent = plr.Character
+    espBillboards[plr] = Billboard
+
+    local label = Instance.new("TextLabel", Billboard)
+    label.BackgroundTransparency = 1
+    label.Size = UDim2.new(1,0,1,0)
+    label.TextColor3 = C_ESP
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 18
+
+    task.spawn(function()
+        while espAtivo and plr.Character do
+            local hum = plr.Character:FindFirstChild("Humanoid")
+            local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
+            local myHRP = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+
+            if hum and hrp and myHRP then
+                local dist = math.floor((hrp.Position - myHRP.Position).Magnitude)
+                label.Text = plr.Name .. " | "..math.floor(hum.Health).." HP | "..dist.."m"
+            end
+
+            task.wait(0.15)
+        end
+
+        -- remove quando morrer ou desligar
+        removeESP(plr)
+    end)
+end
+
+-- ESP ON/OFF
+ESPBtn.MouseButton1Click:Connect(function()
+    espAtivo = not espAtivo
+    ESPBtn.Text = espAtivo and "ESP ON" or "ESP OFF"
+    ESPBtn.BackgroundColor3 = espAtivo and C_ON or C_BTN
+
+    if espAtivo then
+        -- cria ESP para todos os players existentes
+        for _, plr in ipairs(Players:GetPlayers()) do
+            criarESP(plr)
+        end
+    else
+        -- remove tudo
+        for _, plr in ipairs(Players:GetPlayers()) do
+            removeESP(plr)
+        end
+    end
+end)
+
+-- PLAYER ENTROU
+Players.PlayerAdded:Connect(function(plr)
+    plr.CharacterAdded:Connect(function()
+        task.wait(0.1)
+        criarESP(plr)
+    end)
+end)
+
+-- PLAYER RESPWN OU TROCA DE PERSONAGEM
+for _, plr in ipairs(Players:GetPlayers()) do
+    plr.CharacterAdded:Connect(function()
+        task.wait(0.1)
+        criarESP(plr)
+    end)
+end
+
+
+            -- ===== NOCLIP =====
+            local NoclipBtn = Instance.new("TextButton", listFrame)
+            NoclipBtn.Size = UDim2.new(1,0,0,30)
+            NoclipBtn.BackgroundColor3 = C_BTN
+            NoclipBtn.Text = "NOCLIP OFF"
+            NoclipBtn.Font = Enum.Font.GothamBold
+            NoclipBtn.TextSize = 14
+            NoclipBtn.TextColor3 = Color3.fromRGB(230,235,240)
+            NoclipBtn.TextXAlignment = Enum.TextXAlignment.Left
+            uiCorner(NoclipBtn,6)
+            uiStroke(NoclipBtn)
+
+            local noclip = false
+            NoclipBtn.MouseButton1Click:Connect(function()
+                noclip = not noclip
+                NoclipBtn.Text = noclip and "NOCLIP ON" or "NOCLIP OFF"
+                task.spawn(function()
+                    while noclip do
+                        task.wait()
+                        if lp.Character then
+                            for _, part in ipairs(lp.Character:GetDescendants()) do
+                                if part:IsA("BasePart") then
+                                    part.CanCollide = false
+                                end
+                            end
+                        end
+                    end
+                end)
+            end)
+        end
+    end)
+end
+
+for i, tab in ipairs(abas) do
+    criarBotao(tab,i)
+end
+
+-- Inicializar MAIN (simula clique no botão MAIN)
+for _, child in ipairs(sidebar:GetChildren()) do
+    if child:IsA("TextButton") and child.Text:find("MAIN") then
+        child.MouseButton1Click:Wait()
+        break
+    end
+end
+
+-- FIM
